@@ -4,6 +4,7 @@ import { PLACEABLE_BLOCKS } from '../shared/blocks';
 import type { PlayerState, WorldInfo } from '../shared/protocol';
 import { createSurvivalState, type GameMode, type SurvivalState } from '../shared/survival';
 import { VoxelEngine, type EngineMetrics, type GraphicsQuality } from './game/Engine';
+import { apiUrl } from './game/config';
 import type { ConnectionStatus } from './game/WorldClient';
 import { ChatPanel, Hud, InventoryPanel, Logo, PauseMenu, SettingsPanel, StartScreen, TouchControls } from './components/GameUI';
 
@@ -84,7 +85,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     setLoadError(null);
-    fetch('/api/session', { credentials: 'same-origin' })
+    fetch(apiUrl('/api/session'), { credentials: 'include' })
       .then(async (response) => {
         const body = await response.json() as Session & { error?: string };
         if (!response.ok) throw new Error(body.error ?? 'Unable to create a world session');
@@ -193,8 +194,8 @@ export default function App() {
 
   const saveName = async (name: string) => {
     try {
-      const response = await fetch('/api/session', {
-        method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+      const response = await fetch(apiUrl('/api/session'), {
+        method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
       });
       const body = await response.json() as { player?: PlayerState; error?: string };
       if (!response.ok || !body.player) throw new Error(body.error ?? 'Unable to save name');

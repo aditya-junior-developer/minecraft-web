@@ -2,6 +2,7 @@ import { CHUNK_SIZE } from '../../shared/constants';
 import { blockIndex, chunkKey, decodeChunk } from '../../shared/chunk';
 import type { ClientMessage, ItemDropState, MobState, PlayerState, ServerMessage, WorldInfo } from '../../shared/protocol';
 import type { GameMode, SurvivalState } from '../../shared/survival';
+import { webSocketUrl } from './config';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 
@@ -41,8 +42,7 @@ export class WorldClient {
   connect(): void {
     if (this.disposed) return;
     this.callbacks.onStatus('connecting');
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socket = new WebSocket(`${protocol}//${window.location.host}/ws?world=${encodeURIComponent(this.worldId)}`);
+    const socket = new WebSocket(webSocketUrl(this.worldId));
     this.socket = socket;
     socket.onopen = () => this.callbacks.onStatus('online');
     socket.onmessage = (event) => {

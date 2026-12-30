@@ -17,8 +17,20 @@ export function parseCookies(header = ''): Record<string, string> {
   return cookies;
 }
 
-export function sessionCookie(id: string, secure: boolean): string {
-  return `${SESSION_COOKIE}=${encodeURIComponent(id)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${secure ? '; Secure' : ''}`;
+export function sessionCookie(id: string, secure: boolean, crossSite = false): string {
+  // Browsers require Secure when a cross-site cookie uses SameSite=None.
+  const sameSite = crossSite && secure ? 'None' : 'Lax';
+  return `${SESSION_COOKIE}=${encodeURIComponent(id)}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=31536000${secure ? '; Secure' : ''}`;
+}
+
+function requestIsSecure(request: IncomingMessage): boolean {
+  const forwardedHeader = request.headers['x-forwarded-proto'];
+  const forwardedProtocol = (Array.isArray(forwardedHeader) ? forwardedHeader[0] : forwardedHeader)?.split(',')[0].trim();
+  let originProtocol = '';
+  try {
+    originProtocol = request.headers.origin ? new URL(request.headers.origin).protocol : '';
+  } catch { /* The origin policy rejects malformed origins before session creation. */ }
+  return forwardedProtocol === 'https' || originProtocol === 'https:';
 }
 
 export async function getOrCreatePlayer(
@@ -26,19 +38,24 @@ export async function getOrCreatePlayer(
   response: ServerResponse,
   database: StrataDatabase,
   world: WorldInfo,
+  options: { crossSite?: boolean } = {},
 ): Promise<PlayerState> {
+  const secure = requestIsSecure(request);
   const cookies = parseCookies(request.headers.cookie);
   const existingId = cookies[SESSION_COOKIE];
   if (existingId && /^[0-9a-f-]{36}$/i.test(existingId)) {
     const existing = await database.getPlayer(existingId);
-    if (existing) return existing;
+    if (existing) {
+      // Refresh the cookie when moving between same-origin and split deployments.
+      response.setHeader('Set-Cookie', sessionCookie(existingId, secure, options.crossSite));
+      return existing;
+    }
   }
 
   const id = randomUUID();
   const name = `Guest ${id.slice(0, 4).toUpperCase()}`;
   const player = await database.createPlayer(id, name, world.spawn);
-  const secure = request.headers['x-forwarded-proto'] === 'https';
-  response.setHeader('Set-Cookie', sessionCookie(id, secure));
+  response.setHeader('Set-Cookie', sessionCookie(id, secure, options.crossSite));
   return player;
 }
 
