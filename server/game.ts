@@ -24,15 +24,17 @@ import {
   type SurvivalState,
 } from '../shared/survival';
 import { getOrCreatePlayer, playerFromRequest } from './auth';
+import { isCrossSiteRequest, isRequestOriginAllowed, normalizeOrigin, parseAllowedOrigins, prepareCors } from './origins';
 import type { StrataDatabase } from './db';
 import type { WorldAuthority } from './world';
 import { CreatureManager } from './creatures';
 
-interface GameServerOptions {
+export interface GameServerOptions {
   database: StrataDatabase;
   world: WorldAuthority;
   production?: boolean;
   distDir?: string;
+  allowedOrigins?: readonly string[];
 }
 
 interface MiningState {
@@ -193,17 +195,35 @@ async function serveStatic(request: IncomingMessage, response: ServerResponse, d
 
 export async function createGameServer(options: GameServerOptions) {
   const { database, world, production = false, distDir = 'dist' } = options;
+  const allowedOrigins = new Set(
+    (options.allowedOrigins ?? parseAllowedOrigins())
+      .map((origin) => normalizeOrigin(origin))
+      .filter((origin): origin is string => Boolean(origin)),
+  );
   const sessions = new Set<Session>();
   let closing = false;
   const server = http.createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? '/', 'http://internal');
+      if (!prepareCors(request, response, allowedOrigins, production)) {
+        sendJson(response, 403, { error: 'Origin not allowed' });
+        return;
+      }
+      if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
+        response.writeHead(204, {
+          'Access-Control-Allow-Methods': 'GET, PATCH, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type',
+          'Access-Control-Max-Age': '600',
+        });
+        response.end();
+        return;
+      }
       if (url.pathname === '/api/health' && request.method === 'GET') {
         sendJson(response, 200, { ok: true, database: 'postgresql', world: world.info.id, playersOnline: sessions.size });
         return;
       }
       if (url.pathname === '/api/session' && request.method === 'GET') {
-        const player = await getOrCreatePlayer(request, response, database, world.info);
+        const player = await getOrCreatePlayer(request, response, database, world.info, { crossSite: isCrossSiteRequest(request) });
         sendJson(response, 200, { player, world: world.info });
         return;
       }
@@ -821,7 +841,7 @@ export async function createGameServer(options: GameServerOptions) {
 
   server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url ?? '/', 'http://internal');
-    if (url.pathname !== '/ws') {
+    if (url.pathname !== '/ws' || !isRequestOriginAllowed(request, allowedOrigins, production)) {
       socket.destroy();
       return;
     }

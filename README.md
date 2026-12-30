@@ -84,6 +84,8 @@ NODE_ENV=production PORT=3001 DATA_DIR=/persistent/data npm start
 
 The production server serves `dist/` and the same-origin API/WebSocket endpoint. The current runtime uses PGlite/PostgreSQL locally; **the live Supabase runtime adapter and account authentication flow are not implemented in this checkpoint**.
 
+For a static Vercel frontend with a separate Render authority, set the frontend build variable `VITE_SERVER_URL` to the Render origin (for example `https://strata-authority.onrender.com`) and set Render's server-only `CORS_ORIGINS` to the exact Vercel origin. The client then uses that origin for `/api/session` and `/ws`; without it, the existing same-origin behavior is unchanged. Cross-origin sessions require HTTPS. Render persistent storage requires a paid service plan and a disk mounted at `/var/data` with `DATA_DIR=/var/data`; Free ephemeral storage is not a persistent-save deployment. See [the deployment runbook](docs/DEPLOYMENT.md) for the exact dashboard steps and verification commands. No Render deployment or billing change has been performed by this checkpoint.
+
 The SQL migrations are written for a dedicated Supabase/PostgreSQL project and have RLS enabled with no anonymous browser table policies. They have not been applied to the unrelated connected Supabase projects. To activate a Supabase deployment, the exact external requirements are:
 
 1. A dedicated Supabase project (not either unrelated project visible in the connected account), its project URL/ref, and a publishable browser key if browser Auth is added.
@@ -98,7 +100,7 @@ No Supabase connection is claimed or tested in this checkpoint.
 Latest automated checkpoint (2026-12-29):
 
 - `npm run typecheck` — passed.
-- `npm test` — **8 test files / 21 tests passed** (terrain/codec/physics/spawn, mesh UVs, SQL persistence, survival rules, creature authority, and live WebSocket authority flows).
+- `npm test` — **9 test files / 23 tests passed** (terrain/codec/physics/spawn, mesh UVs, SQL persistence, survival rules, creature authority, live WebSocket authority flows, and split-deployment CORS/session transport).
 - `npm run build` — passed; Vite reports only its chunk-size warning.
 - `npm run test:browser` with `npm run dev` running — passed WebGL rendering, forced pointer-lock fallback, Survival mode selection, a 36-slot inventory, UI crafting of sticks, and zero browser console errors.
 

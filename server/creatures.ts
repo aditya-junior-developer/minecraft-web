@@ -83,7 +83,8 @@ export class CreatureManager {
       const nearby = [...this.mobs.values()].some((mob) => Math.hypot(mob.position.x - player.position.x, mob.position.z - player.position.z) < 14);
       if (nearby) continue;
       const angle = Math.random() * Math.PI * 2;
-      const radius = 5 + Math.random() * 3;
+      // Do not ambush a player at spawn: every creature's aggro range is at most 10.
+      const radius = 16 + Math.random() * 6;
       const x = player.position.x + Math.cos(angle) * radius;
       const z = player.position.z + Math.sin(angle) * radius;
       const kind = player.position.y < 24 && Math.random() < 0.65 ? 'crawler' : Math.random() < 0.55 ? 'boar' : 'wisp';

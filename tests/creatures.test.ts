@@ -29,6 +29,7 @@ describe('creature authority', () => {
     await manager.sync([player]);
     const [mob] = manager.getMobs();
     expect(mob).toBeDefined();
+    expect(Math.hypot(mob!.position.x - player.position.x, mob!.position.z - player.position.z)).toBeGreaterThan(10);
     expect(callbacks.broadcast).toHaveBeenCalledWith(expect.objectContaining({ type: 'mob:spawn' }));
     expect(manager.hit(mob!.id, { ...player, position: { x: 100, y: 2, z: 100 } }, 10)).toBe('out_of_reach');
     manager.close();
