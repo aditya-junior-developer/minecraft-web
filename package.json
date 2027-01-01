@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "start": "node server.mjs",
     "test": "vitest run",
-    "test:browser": "node scripts/browser-smoke.mjs",
+    "test:browser": "node scripts/browser-smoke.mjs && node scripts/browser-sandbox.mjs",
+    "test:browser:sandbox": "node scripts/browser-sandbox.mjs",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },

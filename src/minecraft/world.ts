@@ -1,4 +1,5 @@
 import { CHUNK_SIZE, WATER_LEVEL, WORLD_HEIGHT, getBlock, isSolid } from './blocks';
+import type { Biome, Dimension } from './dimensions';
 
 export interface Vec3 {
   x: number;
@@ -17,6 +18,7 @@ export type BlockEdit = { x: number; y: number; z: number; id: number };
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 const chunkKey = (cx: number, cz: number): string => `${cx},${cz}`;
 const blockKey = (x: number, y: number, z: number): string => `${x},${y},${z}`;
+const NETHER_LAVA_LEVEL = 24;
 
 function hash(x: number, y: number, z: number, seed: number): number {
   let value = (x * 374761393 + y * 668265263 + z * 2147483647 + seed * 69069) | 0;
@@ -40,26 +42,67 @@ function noise(x: number, z: number, seed: number): number {
   return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * tz;
 }
 
-/** Deterministic, editable voxel terrain. No network or database is involved. */
+/** Deterministic, editable voxel terrain for each local dimension. */
 export class VoxelWorld {
   readonly seed: number;
+  readonly dimension: Dimension;
   private readonly spawnHeight: number;
   private readonly edits = new Map<string, number>();
   private readonly chunks = new Map<string, Uint8Array>();
 
-  constructor(seed = 1337) {
+  constructor(seed = 1337, dimension: Dimension = 'overworld') {
     this.seed = seed >>> 0;
-    this.spawnHeight = Math.max(WATER_LEVEL + 3, this.naturalTerrainHeight(0, 0));
+    this.dimension = dimension;
+    this.spawnHeight = dimension === 'end' ? 38 : Math.max(WATER_LEVEL + 3, this.naturalTerrainHeight(0, 0));
+  }
+
+  getBiome(x: number, z: number): Biome {
+    if (this.dimension === 'end') return 'the_end';
+    if (this.dimension === 'nether') {
+      const region = noise(x * 0.025, z * 0.025, this.seed ^ 0x71a4);
+      const detail = noise(x * 0.09, z * 0.09, this.seed ^ 0x29b1);
+      if (region < 0.25) return 'soul_sand_valley';
+      if (region > 0.76 && detail > 0.42) return 'basalt_deltas';
+      if (region > 0.58) return detail > 0.5 ? 'crimson_forest' : 'warped_forest';
+      return 'nether_wastes';
+    }
+    const region = noise(x * 0.012, z * 0.012, this.seed ^ 0x51f15e);
+    const detail = noise(x * 0.045, z * 0.045, this.seed ^ 0x9e3779b9);
+    if (region < 0.27) return 'ocean';
+    if (region > 0.79 && detail > 0.43) return 'mountains';
+    if (region > 0.67 && detail < 0.38) return 'desert';
+    if (region < 0.38 && detail > 0.62) return 'snowy';
+    if (region > 0.43 && region < 0.67) return 'forest';
+    return 'plains';
   }
 
   private naturalTerrainHeight(x: number, z: number): number {
+    if (this.dimension === 'end') return this.endTerrainHeight(x, z);
     const broad = noise(x * 0.035, z * 0.035, this.seed) - 0.5;
     const detail = noise(x * 0.11, z * 0.11, this.seed ^ 0x9e3779b9) - 0.5;
-    return clamp(Math.floor(21 + broad * 13 + detail * 5), 13, 39);
+    const biome = this.getBiome(x, z);
+    if (this.dimension === 'nether') {
+      const base = 31 + broad * 15 + detail * 5;
+      return clamp(Math.floor(base), 19, 47);
+    }
+    let base = 22 + broad * 18 + detail * 5;
+    if (biome === 'mountains') base += 13;
+    if (biome === 'ocean') base -= 13;
+    if (biome === 'desert') base += 2;
+    if (biome === 'snowy') base += 4;
+    return clamp(Math.floor(base), 5, 49);
+  }
+
+  private endTerrainHeight(x: number, z: number): number {
+    if (Math.hypot(x, z) < 14) return 38;
+    const island = noise(x * 0.055, z * 0.055, this.seed ^ 0x31c7)
+      + noise(x * 0.13, z * 0.13, this.seed ^ 0x77a1) * 0.25;
+    return island > 0.53 ? clamp(Math.floor(34 + island * 14), 34, 50) : 0;
   }
 
   private terrainHeight(x: number, z: number): number {
     const natural = this.naturalTerrainHeight(x, z);
+    if (this.dimension === 'end') return natural;
     const distance = Math.hypot(x, z);
     if (distance >= 16) return natural;
     // Keep a broad, safe spawn plateau and blend gradually into the surrounding
@@ -84,48 +127,114 @@ export class VoxelWorld {
         const x = cx * CHUNK_SIZE + lx;
         const z = cz * CHUNK_SIZE + lz;
         const height = this.terrainHeight(x, z);
-        for (let y = 0; y <= Math.max(height, WATER_LEVEL); y += 1) {
+        const biome = this.getBiome(x, z);
+
+        if (this.dimension === 'end') {
+          if (height <= 0) continue;
+          const bottom = Math.max(1, height - 5);
+          for (let y = bottom; y <= height; y += 1) set(lx, y, lz, y === height ? 34 : 34);
+          if (hash(x, height, z, this.seed ^ 0x33aa) > 0.965) set(lx, height + 1, lz, 36);
+          continue;
+        }
+
+        const liquidLevel = this.dimension === 'nether' ? NETHER_LAVA_LEVEL : WATER_LEVEL;
+        const maxY = Math.max(height, liquidLevel);
+        for (let y = 0; y <= maxY; y += 1) {
           let id = 0;
           if (y === 0) id = 17;
           else if (y <= height) {
-            if (y === height) id = height <= WATER_LEVEL ? 4 : height >= 35 ? 18 : 1;
-            else if (y >= height - 3) id = 2;
-            else {
-              id = 3;
+            if (this.dimension === 'nether') {
+              if (y === height) {
+                id = biome === 'soul_sand_valley' ? 27 : biome === 'basalt_deltas' ? 29 : 26;
+              } else if (biome === 'basalt_deltas' && y >= height - 3) id = 29;
+              else if (biome === 'soul_sand_valley' && y >= height - 2) id = y === height - 1 ? 28 : 27;
+              else id = 26;
               const ore = hash(x, y, z, this.seed ^ 0x51ed270b);
-              if (y < 9 && ore > 0.992) id = 14;
-              else if (y < 14 && ore > 0.978) id = 13;
-              else if (y < 22 && ore > 0.955) id = 12;
-              else if (y < 28 && ore > 0.925) id = 11;
+              if (y < 16 && ore > 0.975) id = 31;
+              else if (y < 28 && ore > 0.94) id = 32;
+              else if (ore > 0.992) id = 33;
+            } else {
+              const surface = biome === 'desert' ? 4 : biome === 'snowy' ? 18 : biome === 'mountains' ? 3 : height <= WATER_LEVEL ? (hash(x, 4, z, this.seed) > 0.5 ? 22 : 4) : 1;
+              if (y === height) id = surface;
+              else if (y >= height - 3) id = biome === 'desert' ? 4 : biome === 'snowy' ? 2 : 2;
+              else {
+                id = y < 12 ? 52 : 3;
+                const ore = hash(x, y, z, this.seed ^ 0x51ed270b);
+                if (y < 9 && ore > 0.992) id = 14;
+                else if (y < 14 && ore > 0.978) id = 13;
+                else if (y < 22 && ore > 0.955) id = 12;
+                else if (y < 28 && ore > 0.925) id = 11;
+                else if (y < 18 && ore > 0.91) id = 56;
+                else if (y < 24 && ore > 0.895) id = 54;
+                else if (y < 30 && ore > 0.88) id = 55;
+              }
+              // Small deterministic caves leave the spawn clearing intact.
+              if (y > 2 && y < height - 3 && Math.hypot(x, z) > 8 && hash(x, y, z, this.seed ^ 0xca7e) > 0.972) id = 0;
             }
-          } else if (height < WATER_LEVEL) id = 9;
+          } else if (this.dimension === 'nether' && height < NETHER_LAVA_LEVEL) id = 20;
+          else if (height < WATER_LEVEL) id = 9;
           set(lx, y, lz, id);
         }
       }
     }
 
-    // Trees are kept inside their chunk so chunk streaming remains deterministic.
-    const treeRandom = hash(cx, 91, cz, this.seed);
-    if (treeRandom > 0.77) {
-      const lx = 3 + Math.floor(hash(cx, 92, cz, this.seed) * 10);
-      const lz = 3 + Math.floor(hash(cx, 93, cz, this.seed) * 10);
+    if (this.dimension === 'overworld') {
+      const treeRandom = hash(cx, 91, cz, this.seed);
+      const forest = this.getBiome(cx * CHUNK_SIZE + 8, cz * CHUNK_SIZE + 8) === 'forest';
+      if (treeRandom > (forest ? 0.56 : 0.82)) {
+        const lx = 3 + Math.floor(hash(cx, 92, cz, this.seed) * 10);
+        const lz = 3 + Math.floor(hash(cx, 93, cz, this.seed) * 10);
+        const x = cx * CHUNK_SIZE + lx;
+        const z = cz * CHUNK_SIZE + lz;
+        const height = this.terrainHeight(x, z);
+        const biome = this.getBiome(x, z);
+        if (height > WATER_LEVEL && height < 40 && Math.abs(x) > 3 && Math.abs(z) > 3) {
+          const trunk = 4 + Math.floor(hash(cx, 94, cz, this.seed) * 3);
+          const log = biome === 'snowy' ? 44 : biome === 'desert' ? 48 : biome === 'forest' ? 50 : 5;
+          for (let y = 1; y <= trunk; y += 1) set(lx, height + y, lz, log);
+          const top = height + trunk;
+          for (let dy = -2; dy <= 1; dy += 1) {
+            const radius = dy === 1 ? 1 : 2;
+            for (let dx = -radius; dx <= radius; dx += 1) {
+              for (let dz = -radius; dz <= radius; dz += 1) {
+                if (Math.abs(dx) === radius && Math.abs(dz) === radius && hash(lx + dx, top + dy, lz + dz, this.seed) > 0.45) continue;
+                const existing = lx + dx >= 0 && lx + dx < CHUNK_SIZE && lz + dz >= 0 && lz + dz < CHUNK_SIZE && top + dy >= 0 && top + dy < WORLD_HEIGHT
+                  ? data[this.index(lx + dx, top + dy, lz + dz)] : 0;
+                if (existing === 0) set(lx + dx, top + dy, lz + dz, 6);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Small deterministic structures make each dimension explorable without
+    // requiring a backend or a pre-generated world file.
+    const structureRoll = hash(cx, 91, cz, this.seed ^ 0x5117);
+    if (structureRoll > 0.955) {
+      const lx = 4 + Math.floor(hash(cx, 92, cz, this.seed) * 7);
+      const lz = 4 + Math.floor(hash(cx, 93, cz, this.seed) * 7);
       const x = cx * CHUNK_SIZE + lx;
       const z = cz * CHUNK_SIZE + lz;
       const height = this.terrainHeight(x, z);
-      if (height > WATER_LEVEL && height < 34 && Math.abs(x) > 3 && Math.abs(z) > 3) {
-        const trunk = 4 + Math.floor(hash(cx, 94, cz, this.seed) * 3);
-        for (let y = 1; y <= trunk; y += 1) set(lx, height + y, lz, 5);
-        const top = height + trunk;
-        for (let dy = -2; dy <= 1; dy += 1) {
-          const radius = dy === 1 ? 1 : 2;
-          for (let dx = -radius; dx <= radius; dx += 1) {
-            for (let dz = -radius; dz <= radius; dz += 1) {
-              if (Math.abs(dx) === radius && Math.abs(dz) === radius && hash(lx + dx, top + dy, lz + dz, this.seed) > 0.45) continue;
-              const existing = lx + dx >= 0 && lx + dx < CHUNK_SIZE && lz + dz >= 0 && lz + dz < CHUNK_SIZE && top + dy >= 0 && top + dy < WORLD_HEIGHT
-                ? data[this.index(lx + dx, top + dy, lz + dz)] : 0;
-              if (existing === 0) set(lx + dx, top + dy, lz + dz, 6);
-            }
+      if (height > 0) {
+        if (this.dimension === 'nether') {
+          for (let y = 1; y <= 5; y += 1) for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) {
+            if (dx === 0 && dz === 0 && y < 4) continue;
+            set(lx + dx, height + y, lz + dz, y === 5 ? 70 : 30);
           }
+        } else if (this.dimension === 'end') {
+          for (let y = 1; y <= 4; y += 1) {
+            set(lx, height + y, lz, 35);
+            set(lx + 1, height + y, lz, 34);
+          }
+          set(lx + 1, height + 5, lz, 36);
+        } else {
+          for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) {
+            set(lx + dx, height + 1, lz + dz, 21);
+            if (dx !== 0 || dz !== 0) set(lx + dx, height + 2, lz + dz, 7);
+          }
+          set(lx, height + 2, lz, 15);
         }
       }
     }
@@ -155,7 +264,10 @@ export class VoxelWorld {
 
   setBlock(x: number, y: number, z: number, id: number): void {
     if (y < 0 || y >= WORLD_HEIGHT) return;
-    if (!getBlock(id).solid && id !== 0 && !getBlock(id).liquid) return;
+    const definition = getBlock(id);
+    const plant = id >= 78 && id <= 86;
+    const torch = id === 88;
+    if (id !== 0 && !definition.solid && !definition.liquid && !definition.portal && !plant && !torch) return;
     this.edits.set(blockKey(x, y, z), id);
   }
 
@@ -163,7 +275,7 @@ export class VoxelWorld {
     for (let y = WORLD_HEIGHT - 1; y >= 0; y -= 1) {
       if (isSolid(this.getBlock(x, y, z))) return y + 1;
     }
-    return 1;
+    return this.dimension === 'end' ? 0 : 1;
   }
 
   getSpawn(): Vec3 {
@@ -229,7 +341,9 @@ export function raycastVoxel(world: VoxelWorld, origin: Vec3, direction: Vec3, m
   let distance = 0;
 
   for (let iteration = 0; iteration < 128 && distance <= maxDistance; iteration += 1) {
-    if (isSolid(world.getBlock(x, y, z))) return { x, y, z, nx, ny, nz };
+    const id = world.getBlock(x, y, z);
+    const plant = id >= 78 && id <= 86;
+    if (isSolid(id) || plant || id === 88) return { x, y, z, nx, ny, nz };
     if (maxX < maxY && maxX < maxZ) {
       x += stepX;
       distance = maxX;
@@ -239,12 +353,12 @@ export function raycastVoxel(world: VoxelWorld, origin: Vec3, direction: Vec3, m
       y += stepY;
       distance = maxY;
       maxY += deltaY;
-      nx = 0; ny = -stepY; nz = 0;
+      ny = -stepY; nx = 0; nz = 0;
     } else {
       z += stepZ;
       distance = maxZ;
       maxZ += deltaZ;
-      nx = 0; ny = 0; nz = -stepZ;
+      nz = -stepZ; nx = 0; ny = 0;
     }
   }
   return null;
