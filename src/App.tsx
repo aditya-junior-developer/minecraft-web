@@ -1,272 +1,421 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { DEFAULT_HOTBAR } from '../shared/constants';
-import { PLACEABLE_BLOCKS } from '../shared/blocks';
-import type { PlayerState, WorldInfo } from '../shared/protocol';
-import { createSurvivalState, type GameMode, type SurvivalState } from '../shared/survival';
-import { VoxelEngine, type EngineMetrics, type GraphicsQuality } from './game/Engine';
-import { apiUrl } from './game/config';
-import type { ConnectionStatus } from './game/WorldClient';
-import { ChatPanel, Hud, InventoryPanel, Logo, PauseMenu, SettingsPanel, StartScreen, TouchControls } from './components/GameUI';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import {
+  MinecraftGame,
+  hasSavedGame,
+  type GameMode,
+  type HudState,
+} from './minecraft/game';
+import { PLACEABLE_BLOCKS, RECIPES, getBlock } from './minecraft/blocks';
+import { getBlockIcon } from './minecraft/textures';
+import { COMMAND_REFERENCE, GAME_RULES } from './minecraft/commands';
 
-interface Session {
-  player: PlayerState;
-  world: WorldInfo;
+type Panel = 'inventory' | 'settings' | 'rules' | 'commands' | null;
+
+interface CommandLine {
+  command: string;
+  message: string;
+  ok: boolean;
 }
 
-type Panel = 'inventory' | 'settings' | 'chat' | null;
+const blockStyle = (id: number): CSSProperties => ({
+  backgroundImage: `url("${getBlockIcon(id)}")`,
+  backgroundSize: 'cover',
+  backgroundPosition: 'center',
+  imageRendering: 'pixelated',
+});
 
-const initialMetrics: EngineMetrics = { fps: 0, chunks: 0, players: 1, triangles: 0 };
+function BlockIcon({ id, className = '' }: { id: number; className?: string }) {
+  return <i className={`block-icon ${className}`} style={blockStyle(id)} aria-hidden="true" />;
+}
+
+function StatusPips({ value, kind }: { value: number; kind: 'health' | 'hunger' }) {
+  const filled = Math.ceil(value / 2);
+  return (
+    <div className={`stat-pips ${kind}`} aria-label={`${kind}: ${value} of 20`}>
+      {Array.from({ length: 10 }, (_, index) => <i key={index} className={index < filled ? 'full' : 'empty'} />)}
+    </div>
+  );
+}
 
 export default function App() {
   const containerRef = useRef<HTMLDivElement>(null);
-  const engineRef = useRef<VoxelEngine | null>(null);
-  const startedRef = useRef(false);
+  const gameRef = useRef<MinecraftGame | null>(null);
   const panelRef = useRef<Panel>(null);
-  const touchLookRef = useRef<{ id: number; x: number; y: number } | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [retry, setRetry] = useState(0);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commandInputRef = useRef<HTMLInputElement>(null);
   const [started, setStarted] = useState(false);
-  const [ready, setReady] = useState(false);
-  const [status, setStatus] = useState<ConnectionStatus>('connecting');
-  const [pointerLocked, setPointerLocked] = useState(false);
-  const [fallbackLook, setFallbackLook] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const [panel, setPanel] = useState<Panel>(null);
-  const [hotbar, setHotbar] = useState<number[]>(DEFAULT_HOTBAR);
-  const [selectedSlot, setSelectedSlot] = useState(0);
-  const [players, setPlayers] = useState<PlayerState[]>([]);
-  const [survival, setSurvival] = useState<SurvivalState>(() => createSurvivalState());
-  const [gameMode, setGameMode] = useState<GameMode>('creative');
-  const [metrics, setMetrics] = useState<EngineMetrics>(initialMetrics);
-  const [targetName, setTargetName] = useState<string | null>(null);
-  const [thirdPerson, setThirdPerson] = useState(false);
-  const [chatMessages, setChatMessages] = useState<Array<{ id: string; playerId: string; name: string; message: string; sentAt: number }>>([]);
-  const [toast, setToast] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const [quality, setQuality] = useState<GraphicsQuality>('high');
-  const [renderDistance, setRenderDistance] = useState(4);
-  const [isTouch] = useState(() => typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window));
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<GameMode>('creative');
+  const [seed, setSeed] = useState('1337');
+  const [fresh, setFresh] = useState(true);
+  const [hasSave, setHasSave] = useState(() => hasSavedGame());
+  const [hud, setHud] = useState<HudState | null>(null);
+  const [panel, setPanelState] = useState<Panel>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [commandInput, setCommandInput] = useState('');
+  const [commandLines, setCommandLines] = useState<CommandLine[]>([]);
+  const [commandHistory, setCommandHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [renderDistance, setRenderDistance] = useState(1);
+  const [isTouch] = useState(() => typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 3200);
+  const showNotice = useCallback((message: string) => {
+    setNotice(message);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setNotice(null), 2600);
   }, []);
 
-  const openPanel = useCallback((next: Exclude<Panel, null>) => {
+  const changePanel = useCallback((next: Panel) => {
     panelRef.current = next;
-    setPanel(next);
-    setPaused(false);
-    engineRef.current?.exit();
-  }, []);
-
-  const closePanel = useCallback(() => {
-    panelRef.current = null;
-    setPanel(null);
-    setPaused(false);
-    if (startedRef.current && engineRef.current) {
-      if (isTouch) engineRef.current.setTouchActive(true);
-      else engineRef.current.requestPointerLock();
-    }
-  }, [isTouch]);
-
-  const togglePanel = useCallback((next: Exclude<Panel, null>) => {
-    if (panelRef.current === next) closePanel();
-    else openPanel(next);
-  }, [closePanel, openPanel]);
-
-  const captureMouse = useCallback(() => {
-    setPaused(false);
-    engineRef.current?.requestPointerLock();
-  }, []);
+    setPanelState(next);
+    if (next) gameRef.current?.exit();
+    else if (started) gameRef.current?.enter();
+  }, [started]);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoadError(null);
-    fetch(apiUrl('/api/session'), { credentials: 'include' })
-      .then(async (response) => {
-        const body = await response.json() as Session & { error?: string };
-        if (!response.ok) throw new Error(body.error ?? 'Unable to create a world session');
-        return body;
-      })
-      .then((body) => {
-        if (cancelled) return;
-        setGameMode(body.player.gameMode ?? 'creative');
-        setSession(body);
-      })
-      .catch((error: unknown) => { if (!cancelled) setLoadError(error instanceof Error ? error.message : 'Unable to connect'); });
-    return () => { cancelled = true; };
-  }, [retry]);
-
-  useEffect(() => {
-    if (!session?.world.id || !containerRef.current || engineRef.current) return;
-    let engine: VoxelEngine;
+    if (!started || !containerRef.current) return;
+    setLoading(true);
+    setError(null);
+    setHud(null);
+    let game: MinecraftGame | null = null;
     try {
-      engine = new VoxelEngine({
+      game = new MinecraftGame({
         container: containerRef.current,
-        worldId: session.world.id,
-        callbacks: {
-          onStatus: setStatus,
-          onReady: () => setReady(true),
-          onPlayers: setPlayers,
-          onChat: (message) => setChatMessages((current) => [...current, message].slice(-50)),
-          onSaved: () => {
-            setSaved(true);
-            showToast('Explorer position saved');
-            setTimeout(() => setSaved(false), 2500);
-          },
-          onError: showToast,
-          onHotbar: (nextHotbar, selected) => { setHotbar(nextHotbar); setSelectedSlot(selected); },
-          onSurvival: setSurvival,
-          onPlayerMode: (player) => {
-            setGameMode(player.gameMode ?? 'creative');
-            setSession((current) => current ? { ...current, player } : current);
-          },
-          onMetrics: setMetrics,
-          onTarget: setTargetName,
-          onPerspective: setThirdPerson,
-          onPointerLockChange: (locked) => {
-            setPointerLocked(locked);
-            if (!locked && startedRef.current && !panelRef.current && !isTouch) setPaused(true);
-          },
-          onFallbackLook: setFallbackLook,
-          onInventoryToggle: () => togglePanel('inventory'),
-          onChatToggle: () => togglePanel('chat'),
+        seed,
+        mode,
+        fresh,
+        onHud: setHud,
+        onReady: () => {
+          setLoading(false);
+          game?.enter();
         },
+        onError: (message) => {
+          setError(message);
+          setLoading(false);
+        },
+        onMessage: showNotice,
+        onInventoryToggle: () => changePanel(panelRef.current === 'inventory' ? null : 'inventory'),
+        onCommandToggle: () => changePanel(panelRef.current === 'commands' ? null : 'commands'),
       });
-      engineRef.current = engine;
-      const preferences = localStorage.getItem('strata-preferences');
-      if (preferences) {
-        try {
-          const parsed = JSON.parse(preferences) as { quality?: GraphicsQuality; renderDistance?: number };
-          if (parsed.quality) { setQuality(parsed.quality); engine.setQuality(parsed.quality); }
-          if (parsed.renderDistance) { setRenderDistance(parsed.renderDistance); engine.setRenderDistance(parsed.renderDistance); }
-        } catch { /* Invalid preferences are harmless. */ }
-      }
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'WebGL could not be started');
+      gameRef.current = game;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The 3D renderer could not start');
+      setLoading(false);
     }
     return () => {
-      engineRef.current?.dispose();
-      engineRef.current = null;
+      game?.dispose();
+      if (gameRef.current === game) gameRef.current = null;
     };
-    // The world id identifies the engine; profile edits must not recreate the world.
+    // A new game is created only when entering from the title screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.world.id, showToast, togglePanel, isTouch]);
+  }, [started]);
+
+  useEffect(() => () => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+  }, []);
 
   useEffect(() => {
-    const capture = () => captureMouse();
-    window.addEventListener('strata:capture', capture);
-    return () => window.removeEventListener('strata:capture', capture);
-  }, [captureMouse]);
+    if (panel === 'commands') commandInputRef.current?.focus();
+  }, [panel]);
 
-  const enterWorld = () => {
-    startedRef.current = true;
+  const startGame = (freshGame: boolean) => {
+    setFresh(freshGame);
     setStarted(true);
-    setPaused(false);
+    setLoading(true);
+    setError(null);
+    setPanelState(null);
     panelRef.current = null;
-    setPanel(null);
-    engineRef.current?.enter();
+    setCommandInput('');
+    setCommandLines([]);
+    setCommandHistory([]);
+    setHistoryIndex(-1);
   };
 
   const returnToTitle = () => {
-    startedRef.current = false;
+    gameRef.current?.dispose();
+    gameRef.current = null;
     setStarted(false);
-    setPaused(false);
+    setLoading(false);
+    setHud(null);
+    setPanelState(null);
     panelRef.current = null;
-    setPanel(null);
-    engineRef.current?.exit();
+    setError(null);
+    setCommandInput('');
+    setCommandLines([]);
+    setCommandHistory([]);
+    setHistoryIndex(-1);
+    setHasSave(hasSavedGame());
   };
 
-  const updateQuality = (value: GraphicsQuality) => {
-    setQuality(value);
-    engineRef.current?.setQuality(value);
-    localStorage.setItem('strata-preferences', JSON.stringify({ quality: value, renderDistance }));
+  const updateMode = (next: GameMode) => {
+    setMode(next);
+    gameRef.current?.setMode(next);
+    if (gameRef.current) setHud(gameRef.current.getHud());
   };
 
-  const updateRenderDistance = (value: number) => {
-    setRenderDistance(value);
-    engineRef.current?.setRenderDistance(value);
-    localStorage.setItem('strata-preferences', JSON.stringify({ quality, renderDistance: value }));
+  const saveWorld = () => {
+    if (!gameRef.current) return;
+    const saved = gameRef.current.save();
+    setHasSave(hasSavedGame());
+    showNotice(saved ? 'World saved in this browser' : 'Could not save in this browser');
   };
 
-  const saveName = async (name: string) => {
-    try {
-      const response = await fetch(apiUrl('/api/session'), {
-        method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
-      });
-      const body = await response.json() as { player?: PlayerState; error?: string };
-      if (!response.ok || !body.player) throw new Error(body.error ?? 'Unable to save name');
-      setSession((current) => current ? { ...current, player: body.player! } : current);
-      showToast('Explorer name saved');
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Unable to save name');
-    }
+  const craft = (recipeId: string) => {
+    if (!gameRef.current) return;
+    gameRef.current.craft(recipeId);
+    setHud(gameRef.current.getHud());
   };
 
-  const updateMode = (mode: GameMode) => {
-    engineRef.current?.setMode(mode);
-    showToast(`Switching to ${mode} mode…`);
+  const chooseBlock = (id: number) => {
+    if (!gameRef.current || !hud) return;
+    gameRef.current.setHotbarBlock(hud.selectedSlot, id);
+    setHud(gameRef.current.getHud());
   };
 
-  const savePosition = () => {
-    setSaved(false);
-    showToast('Saving explorer position…');
-    engineRef.current?.save();
+  const runCommand = (event: FormEvent) => {
+    event.preventDefault();
+    const game = gameRef.current;
+    const input = commandInput.trim();
+    if (!game || !input) return;
+    const result = game.executeCommand(input);
+    const displayedCommand = input.startsWith('/') ? input : `/${input}`;
+    setCommandLines((lines) => [...lines.slice(-7), { command: displayedCommand, message: result.message, ok: result.ok }]);
+    setCommandHistory((history) => [...history.slice(-49), input]);
+    setHistoryIndex(-1);
+    setCommandInput('');
+    setHud(game.getHud());
   };
 
-  const sendChat = (message: string) => {
-    engineRef.current?.client.chat(message);
-    closePanel();
-  };
-
-  const iconForBlock = useCallback((block: number) => engineRef.current?.getBlockIcon(block) ?? '', []);
-  const iconForItem = useCallback((item: number) => engineRef.current?.getItemIcon(item) ?? '', []);
-  const worldName = session?.world.name ?? 'Origin';
-  const seed = session?.world.seed ?? 'loading';
-
-  if (!session) {
-    return <div className="loading-screen"><Logo /><div className="loading-mark"><span /></div><h1>{loadError ? 'The world is out of reach.' : 'Finding your world…'}</h1><p>{loadError ?? 'Creating a secure guest session and opening the authority connection.'}</p>{loadError ? <button className="primary-button" onClick={() => setRetry((value) => value + 1)}>Try again</button> : null}</div>;
-  }
+  const selectedName = hud ? getBlock(hud.hotbar[hud.selectedSlot]?.id ?? 0).name : 'Empty';
 
   return (
-    <main className="app-shell">
+    <main className="voxel-app">
       <div ref={containerRef} className="game-container" />
-      {isTouch && started && !panel ? (
-        <div
-          className="touch-look-surface"
-          onPointerDown={(event) => {
-            touchLookRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
-            event.currentTarget.setPointerCapture(event.pointerId);
-            engineRef.current?.setTouchActive(true);
-          }}
-          onPointerMove={(event) => {
-            const previous = touchLookRef.current;
-            if (!previous || previous.id !== event.pointerId) return;
-            engineRef.current?.touchLook(event.clientX - previous.x, event.clientY - previous.y);
-            touchLookRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
-          }}
-          onPointerUp={() => { touchLookRef.current = null; }}
-          onPointerCancel={() => { touchLookRef.current = null; }}
-        />
+
+      {!started ? (
+        <section className="start-screen">
+          <div className="start-card">
+            <div className="logo"><span className="logo-cube" aria-hidden="true">◆</span> VOXEL WORLD</div>
+            <p className="eyebrow">ORIGINAL SANDBOX EDITION</p>
+            <h1>Build. Explore.<br /><em>Survive.</em></h1>
+            <p className="start-copy">A fresh voxel world with mining, building, crafting, creatures, and persistent local saves. No account or external service needed.</p>
+            <label className="seed-label">WORLD SEED
+              <input value={seed} onChange={(event) => setSeed(event.target.value)} maxLength={32} placeholder="1337 or text" />
+            </label>
+            <div className="mode-picker" aria-label="Game mode">
+              <button className={mode === 'creative' ? 'active' : ''} onClick={() => setMode('creative')}>Creative</button>
+              <button className={mode === 'survival' ? 'active' : ''} onClick={() => setMode('survival')}>Survival</button>
+            </div>
+            <button className="primary-button new-world-button" onClick={() => startGame(true)}>New World <span>→</span></button>
+            {hasSave ? <button className="secondary-button continue-button" onClick={() => startGame(false)}>Continue saved world</button> : null}
+            <button className="secondary-button rules-button" onClick={() => changePanel('rules')}>Rules & commands</button>
+            <p className="start-note">Java-style seed parsing · original terrain · progress saved locally.</p>
+          </div>
+          <aside className="start-aside">
+            <div className="aside-rule" />
+            <p className="eyebrow">FIELD GUIDE</p>
+            <h2>Your world is yours.</h2>
+            <p>Gather resources, craft tools and blocks, build something enormous, or explore in Survival.</p>
+            <div className="control-list">
+              <div><span>Move</span><kbd>W A S D</kbd></div>
+              <div><span>Look</span><kbd>MOUSE</kbd></div>
+              <div><span>Hit / mine</span><kbd>LEFT CLICK</kbd></div>
+              <div><span>Place</span><kbd>RIGHT CLICK</kbd></div>
+              <div><span>Inventory</span><kbd>E</kbd></div>
+              <div><span>Commands</span><kbd>/ OR T</kbd></div>
+              <div><span>Creative flight</span><kbd>F</kbd></div>
+            </div>
+          </aside>
+        </section>
       ) : null}
-      {!started ? <StartScreen worldName={worldName} seed={seed} ready={ready} status={status} chunks={metrics.chunks} players={players.length + 1} gameMode={gameMode} error={loadError} onEnter={enterWorld} onRetry={() => { setSession(null); setRetry((value) => value + 1); }} /> : null}
-      {started ? <>
-        <Hud
-          worldName={worldName} status={status} players={players} hotbar={hotbar} selectedSlot={selectedSlot}
-          targetName={targetName} metrics={metrics} thirdPerson={thirdPerson} pointerLocked={pointerLocked} showCapture={!paused && !panel && !fallbackLook} fallbackLook={fallbackLook} isTouch={isTouch}
-          survival={survival} gameMode={gameMode} iconForItem={iconForItem} onRespawn={() => engineRef.current?.respawn()} onSelectSlot={(slot) => engineRef.current?.selectSlot(slot)}
-          onInventory={() => togglePanel('inventory')} onSettings={() => togglePanel('settings')} onChat={() => togglePanel('chat')} onTitle={returnToTitle}
-        />
-        {panel === 'inventory' ? <InventoryPanel blocks={PLACEABLE_BLOCKS} selectedSlot={selectedSlot} gameMode={gameMode} survival={survival} iconForBlock={iconForBlock} iconForItem={iconForItem} onSelect={(block) => engineRef.current?.setHotbarSlot(selectedSlot, block)} onSelectSlot={(slot) => engineRef.current?.selectSlot(slot)} onUse={(slot) => engineRef.current?.useItem(slot)} onCraft={(recipeId) => engineRef.current?.craft(recipeId)} onClose={closePanel} /> : null}
-        {panel === 'settings' ? <SettingsPanel quality={quality} renderDistance={renderDistance} name={session.player.name} gameMode={gameMode} onQuality={updateQuality} onMode={updateMode} onRenderDistance={updateRenderDistance} onName={saveName} onClose={closePanel} /> : null}
-        {panel === 'chat' ? <ChatPanel messages={chatMessages} onSend={sendChat} onClose={closePanel} /> : null}
-        {paused && !panel ? <PauseMenu onResume={captureMouse} onSave={savePosition} onSettings={() => openPanel('settings')} onTitle={returnToTitle} saved={saved} /> : null}
-        {isTouch && !panel ? <TouchControls onMove={(x, y) => engineRef.current?.setTouchMove(x, y)} onJump={() => engineRef.current?.touchJump()} onBreak={() => engineRef.current?.touchBreak()} onPlace={() => engineRef.current?.touchPlace()} onInventory={() => openPanel('inventory')} /> : null}
-      </> : null}
-      {toast ? <div className="toast" role="status">{toast}</div> : null}
+
+      {started ? (
+        <>
+          {loading ? <div className="game-loading"><span className="loading-cube">◆</span><h2>Generating your world…</h2><p>Building terrain locally</p></div> : null}
+          {error ? (
+            <div className="error-screen">
+              <h1>Unable to start the 3D view</h1>
+              <p>{error}</p>
+              <button className="primary-button" onClick={returnToTitle}>Back to title</button>
+            </div>
+          ) : null}
+          {hud && !error ? (
+            <div className="hud">
+              <header className="hud-top">
+                <div className="hud-brand"><span aria-hidden="true">◆</span> VOXEL WORLD <small>{hud.mode.toUpperCase()}</small></div>
+                <div className="hud-actions">
+                  <button onClick={() => changePanel('inventory')}>Inventory <kbd>E</kbd></button>
+                  <button onClick={() => changePanel('settings')}>Settings</button>
+                  <button className="rules-action" onClick={() => changePanel('rules')}>Rules</button>
+                  <button onClick={() => changePanel('commands')}>Commands <kbd>/</kbd></button>
+                  <button className="hud-save" onClick={saveWorld}>Save</button>
+                  <button className="hud-title" onClick={returnToTitle}>Title</button>
+                </div>
+              </header>
+              <div className="coordinates">XYZ&nbsp; {hud.position.x.toFixed(1)} / {hud.position.y.toFixed(1)} / {hud.position.z.toFixed(1)}</div>
+              <div className="crosshair" aria-hidden="true"><i /><i /></div>
+              {hud.mobTarget ? (
+                <div className="mob-target" role="status">
+                  <span>{hud.mobTarget.name}</span>
+                  <div className="mob-health-track"><i style={{ width: `${(hud.mobTarget.health / hud.mobTarget.maxHealth) * 100}%` }} /></div>
+                  <small>{hud.mobTarget.health}/{hud.mobTarget.maxHealth}</small>
+                </div>
+              ) : hud.targetName ? <div className="target-label">{hud.targetName}</div> : null}
+              {hud.miningProgress > 0 ? <div className="mining-bar"><span style={{ width: `${hud.miningProgress * 100}%` }} /></div> : null}
+              <div className={`stats-panel ${hud.mode}`}>
+                {hud.mode === 'survival' ? <>
+                  <div className="stat-row"><span className="stat-symbol health-symbol" aria-hidden="true">♥</span><StatusPips value={hud.health} kind="health" /><b>{hud.health}</b></div>
+                  <div className="stat-row"><span className="stat-symbol hunger-symbol" aria-hidden="true">◆</span><StatusPips value={hud.hunger} kind="hunger" /><b>{hud.hunger}</b></div>
+                </> : <div className="creative-badge">CREATIVE · FLY WITH F</div>}
+              </div>
+              <div className="selected-block">{selectedName} <span>{hud.mode.toUpperCase()}</span></div>
+              <div className="hotbar" aria-label="Hotbar">
+                {hud.hotbar.map((item, index) => (
+                  <button
+                    key={index}
+                    className={`hotbar-slot ${index === hud.selectedSlot ? 'selected' : ''} ${item.id === 0 ? 'empty' : ''}`}
+                    onClick={() => gameRef.current?.selectSlot(index)}
+                    title={getBlock(item.id).name}
+                    aria-label={`Hotbar slot ${index + 1}: ${getBlock(item.id).name}`}
+                  >
+                    <span className="slot-number">{index + 1}</span>
+                    {item.id ? <BlockIcon id={item.id} /> : null}
+                    {hud.mode === 'survival' && item.id ? <b>{item.count}</b> : null}
+                  </button>
+                ))}
+              </div>
+              <div className="hud-footer">
+                <span>WASD move · Space jump · Left click hit / mine · Right click place · E inventory · / commands</span>
+                <span>{hud.fps} FPS · {hud.chunks} chunks</span>
+              </div>
+              {hud.fallbackLook && !hud.pointerLocked ? <div className="fallback-hint">Mouse capture unavailable · move over the world to look · click to retry</div> : null}
+            </div>
+          ) : null}
+
+          {panel === 'inventory' && hud ? (
+            <div className="panel-backdrop" onClick={() => changePanel(null)}>
+              <section className="game-panel inventory-panel" onClick={(event) => event.stopPropagation()}>
+                <div className="panel-heading"><div><p className="eyebrow">BACKPACK</p><h2>Inventory</h2></div><button className="close-button" onClick={() => changePanel(null)} aria-label="Close inventory">×</button></div>
+                <p className="panel-description">Select an item to put it in hotbar slot <strong>{hud.selectedSlot + 1}</strong>. {hud.mode === 'creative' ? 'Creative blocks are unlimited.' : 'Mined blocks appear here.'}</p>
+                {hud.mode === 'creative' ? (
+                  <div className="block-palette">
+                    {PLACEABLE_BLOCKS.map((id) => <button key={id} onClick={() => chooseBlock(id)} title={getBlock(id).name}><BlockIcon id={id} /><span>{getBlock(id).name}</span></button>)}
+                  </div>
+                ) : (
+                  <div className="inventory-grid">
+                    {Array.from({ length: 36 }, (_, index) => {
+                      const item = hud.inventory[index];
+                      const filled = Boolean(item?.id);
+                      return <button key={index} className={`inventory-slot ${filled ? 'filled' : 'empty'}`} onClick={() => filled && item && chooseBlock(item.id)} aria-label={filled && item ? `${getBlock(item.id).name}, ${item.count}` : `Inventory slot ${index + 1}, empty`}>
+                        {filled && item ? <><BlockIcon id={item.id} /><span>{getBlock(item.id).name}</span><b>{item.count}</b></> : <span className="slot-index">{index + 1}</span>}
+                      </button>;
+                    })}
+                  </div>
+                )}
+                <div className="section-heading"><h3>Crafting</h3><span>{hud.mode === 'survival' ? 'Gather ingredients to craft' : 'Creative mode has unlimited ingredients'}</span></div>
+                <div className="recipe-list">
+                  {RECIPES.map((recipe) => <div className="recipe-row" key={recipe.id} data-recipe={recipe.id}>
+                    <div className="recipe-inputs" aria-hidden="true">{recipe.inputs.map((input) => <BlockIcon key={input.id} id={input.id} />)}</div>
+                    <div className="recipe-copy"><strong>{recipe.name}</strong><small>{recipe.inputs.map((input) => `${getBlock(input.id).name} ×${input.count}`).join(' + ')}{recipe.station ? ` · ${recipe.station.replace('_', ' ')}` : ''}</small></div>
+                    <button onClick={() => craft(recipe.id)}>Craft</button>
+                  </div>)}
+                </div>
+              </section>
+            </div>
+          ) : null}
+
+          {panel === 'settings' && hud ? (
+            <div className="panel-backdrop" onClick={() => changePanel(null)}>
+              <section className="game-panel settings-panel" onClick={(event) => event.stopPropagation()}>
+                <div className="panel-heading"><div><p className="eyebrow">OPTIONS</p><h2>Settings</h2></div><button className="close-button" onClick={() => changePanel(null)} aria-label="Close settings">×</button></div>
+                <div className="setting-group"><label>Game mode</label><div className="segmented"><button className={hud.mode === 'creative' ? 'active' : ''} onClick={() => updateMode('creative')}>Creative</button><button className={hud.mode === 'survival' ? 'active' : ''} onClick={() => updateMode('survival')}>Survival</button></div></div>
+                <div className="setting-group"><label>Render distance <strong>{renderDistance}</strong></label><input type="range" min="1" max="4" value={renderDistance} onChange={(event) => { const value = Number(event.target.value); setRenderDistance(value); gameRef.current?.setRenderDistance(value); }} /><small>Higher values show more terrain and use more GPU resources.</small></div>
+                <div className="setting-group"><label>Graphics</label><div className="graphics-note"><span>☀</span> Baked sunlight · AO · performance mode</div><small>Cheaper lighting and internal resolution keep play smooth.</small></div>
+                <div className="settings-actions"><button className="secondary-button" onClick={saveWorld}>Save world</button><button className="text-button" onClick={returnToTitle}>Return to title</button></div>
+              </section>
+            </div>
+          ) : null}
+
+          {isTouch && !panel && hud && !error ? <div className="touch-controls">
+            <button onPointerDown={() => gameRef.current?.touchJump()}>JUMP</button>
+            <button onPointerDown={(event) => { event.preventDefault(); gameRef.current?.touchBreak(); }} onPointerUp={() => gameRef.current?.touchRelease()} onPointerCancel={() => gameRef.current?.touchRelease()} onPointerLeave={() => gameRef.current?.touchRelease()}>HIT</button>
+            <button onPointerDown={() => gameRef.current?.touchPlace()}>PLACE</button>
+          </div> : null}
+        </>
+      ) : null}
+
+      {panel === 'rules' ? (
+        <div className="panel-backdrop" onClick={() => changePanel(null)}>
+          <section className="game-panel rules-panel" onClick={(event) => event.stopPropagation()}>
+            <div className="panel-heading"><div><p className="eyebrow">FIELD GUIDE</p><h2>Rules & Commands</h2></div><button className="close-button" onClick={() => changePanel(null)} aria-label="Close rules">×</button></div>
+            <p className="panel-description">The rules for this original local sandbox, plus its supported command reference.</p>
+            <div className="rules-grid">
+              {GAME_RULES.map((rule) => <article className="rule-card" key={rule.title}><h3>{rule.title}</h3><p>{rule.description}</p></article>)}
+            </div>
+            <div className="section-heading"><h3>Command reference</h3><span>Press / or T in game</span></div>
+            <div className="command-reference">
+              {COMMAND_REFERENCE.map((command) => <div className="command-reference-row" key={command.name}><code>{command.usage}</code><span>{command.description}</span></div>)}
+            </div>
+            <p className="panel-description command-note">These commands are implemented by Voxel World; not every vanilla command is included.</p>
+          </section>
+        </div>
+      ) : null}
+
+      {panel === 'commands' && started && hud ? (
+        <div className="panel-backdrop command-backdrop" onClick={() => changePanel(null)}>
+          <section className="command-console" onClick={(event) => event.stopPropagation()}>
+            <div className="command-console-heading"><span>COMMAND CONSOLE</span><button className="close-button" onClick={() => changePanel(null)} aria-label="Close command console">×</button></div>
+            <div className="command-output" aria-live="polite">
+              {commandLines.length === 0 ? <p className="command-welcome">Type <strong>/help</strong> for commands, or <strong>/rules</strong> for the world rules.</p> : commandLines.map((line, index) => (
+                <div className={`command-line ${line.ok ? 'success' : 'error'}`} key={index}>
+                  <div className="command-entry">&gt; {line.command}</div>
+                  <div className="command-response">{line.message}</div>
+                </div>
+              ))}
+            </div>
+            <form className="command-form" onSubmit={runCommand}>
+              <span aria-hidden="true">&gt;</span>
+              <input
+                ref={commandInputRef}
+                value={commandInput}
+                onChange={(event) => setCommandInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    changePanel(null);
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    if (commandHistory.length === 0) return;
+                    const next = historyIndex < 0 ? commandHistory.length - 1 : Math.max(0, historyIndex - 1);
+                    setHistoryIndex(next);
+                    setCommandInput(commandHistory[next]);
+                  } else if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    if (historyIndex < 0) return;
+                    const next = historyIndex + 1;
+                    if (next >= commandHistory.length) {
+                      setHistoryIndex(-1);
+                      setCommandInput('');
+                    } else {
+                      setHistoryIndex(next);
+                      setCommandInput(commandHistory[next]);
+                    }
+                  }
+                }}
+                placeholder="/help"
+                aria-label="Command"
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus
+              />
+              <button type="submit">Run</button>
+            </form>
+            <div className="command-hint">Enter run · ↑/↓ history · Esc close</div>
+          </section>
+        </div>
+      ) : null}
+      {notice ? <div className="toast" role="status">{notice}</div> : null}
     </main>
   );
 }
