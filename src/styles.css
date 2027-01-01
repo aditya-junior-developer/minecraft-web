@@ -85,6 +85,14 @@ kbd { padding: 3px 6px; border: 1px solid #777; border-radius: 0; color: #eee; b
 .hud-actions button:hover { color: #fff; background: #666; }
 .hud-actions kbd { margin-left: 4px; border-color: #888; background: #333; }
 .coordinates { position: absolute; top: 66px; left: 22px; color: rgba(255, 255, 255, .85); font-size: 11px; text-shadow: 2px 2px #222; }
+.dimension-status { position: absolute; top: 86px; left: 22px; display: grid; gap: 3px; color: #fff; font-size: 10px; text-shadow: 2px 2px #222; }
+.dimension-status strong { color: var(--lime); font-size: 12px; letter-spacing: .04em; }
+.dimension-status span { color: rgba(255,255,255,.82); }
+.durability-label, .inventory-durability { position: absolute; left: 4px; bottom: 2px; color: #fff; font-size: 8px; text-shadow: 1px 1px #222; }
+.inventory-durability { position: static; color: #555; text-shadow: none; }
+.inventory-select { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; min-width: 0; padding: 0; border: 0; color: inherit; background: transparent; }
+.inventory-select:disabled { cursor: default; opacity: 1; }
+.equip-button { position: absolute; right: 2px; top: 2px; padding: 2px 4px; border: 1px solid #777; color: #222; background: #eee; font-size: 7px; }
 .crosshair { position: absolute; top: 50%; left: 50%; width: 22px; height: 22px; transform: translate(-50%, -50%); }
 .crosshair i { position: absolute; display: block; background: #fff; box-shadow: 1px 1px 0 #222, -1px -1px 0 #222; }
 .crosshair i:first-child { top: 10px; left: 3px; width: 16px; height: 2px; }
@@ -160,6 +168,20 @@ kbd { padding: 3px 6px; border: 1px solid #777; border-radius: 0; color: #eee; b
 .recipe-copy small { color: #555; font-size: 9px; line-height: 1.4; }
 .recipe-row > button { flex: none; padding: 7px 12px; border: 2px solid #eee #555 #555 #eee; border-radius: 0; color: #333; background: #c6c6c6; font-size: 11px; font-weight: 900; }
 .recipe-row > button:hover { background: #e2e2e2; }
+.container-panel { width: min(760px, 100%); }
+.container-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.container-columns h3, .container-panel > h3 { margin: 12px 0 7px; color: #3f3f3f; font-size: 14px; }
+.container-item-list { display: grid; gap: 4px; max-height: 330px; overflow: auto; padding: 6px; border: 2px solid #555 #eee #eee #555; background: #8b8b8b; }
+.container-item { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 38px; padding: 5px; border: 2px solid #eee #777 #777 #eee; color: #333; background: #c6c6c6; text-align: left; font-size: 10px; }
+.container-item .block-icon { width: 27px; height: 27px; }
+.container-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.container-item > b, .container-item > button { flex: none; padding: 4px 6px; border: 1px solid #777; color: #222; background: #eee; font-size: 9px; }
+.empty-container { color: #555; font-size: 11px; text-align: center; }
+.furnace-status { display: grid; gap: 7px; margin: 15px 0; padding: 10px; border: 2px solid #eee #777 #777 #eee; background: #b0b0b0; color: #444; font-size: 11px; }
+.furnace-progress { height: 9px; border: 1px solid #555; background: #777; }
+.furnace-progress i { display: block; height: 100%; background: #e58b35; transition: width .2s; }
+.collect-button { margin-bottom: 12px; }
+.furnace-load-list { max-height: 250px; }
 .settings-panel { width: min(560px, 100%); }
 .setting-group { display: grid; gap: 10px; margin-top: 22px; }
 .setting-group > label { color: #3f3f3f; font-size: 13px; font-weight: 700; }
@@ -254,6 +276,9 @@ input[type='range'] { width: 100%; accent-color: #555; }
   .touch-controls { right: 10px; bottom: 100px; }
   .touch-controls button { width: 48px; height: 48px; }
   .rules-grid { grid-template-columns: 1fr; }
+  .container-columns { grid-template-columns: 1fr; }
+  .dimension-status { top: 76px; left: 12px; font-size: 8px; }
+  .dimension-status strong { font-size: 10px; }
   .command-reference-row { grid-template-columns: 1fr; gap: 4px; }
   .command-backdrop { padding: 10px; align-items: center; }
   .command-console { max-height: 88vh; }

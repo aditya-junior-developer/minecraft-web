@@ -3,13 +3,15 @@ import {
   MinecraftGame,
   hasSavedGame,
   type GameMode,
+  type GraphicsQuality,
   type HudState,
 } from './minecraft/game';
-import { PLACEABLE_BLOCKS, RECIPES, getBlock } from './minecraft/blocks';
-import { getBlockIcon } from './minecraft/textures';
+import { PLACEABLE_BLOCKS, getBlock } from './minecraft/blocks';
+import { ALL_RECIPES, getItem, getItemName, getItemIcon } from './minecraft/items';
+import { dimensionName } from './minecraft/dimensions';
 import { COMMAND_REFERENCE, GAME_RULES } from './minecraft/commands';
 
-type Panel = 'inventory' | 'settings' | 'rules' | 'commands' | null;
+type Panel = 'inventory' | 'settings' | 'rules' | 'commands' | 'chest' | 'furnace' | null;
 
 interface CommandLine {
   command: string;
@@ -18,9 +20,10 @@ interface CommandLine {
 }
 
 const blockStyle = (id: number): CSSProperties => ({
-  backgroundImage: `url("${getBlockIcon(id)}")`,
-  backgroundSize: 'cover',
+  backgroundImage: `url("${getItemIcon(id)}")`,
+  backgroundSize: 'contain',
   backgroundPosition: 'center',
+  backgroundRepeat: 'no-repeat',
   imageRendering: 'pixelated',
 });
 
@@ -97,6 +100,7 @@ export default function App() {
         onMessage: showNotice,
         onInventoryToggle: () => changePanel(panelRef.current === 'inventory' ? null : 'inventory'),
         onCommandToggle: () => changePanel(panelRef.current === 'commands' ? null : 'commands'),
+        onContainerToggle: (kind) => changePanel(kind),
       });
       gameRef.current = game;
     } catch (cause) {
@@ -187,7 +191,8 @@ export default function App() {
     setHud(game.getHud());
   };
 
-  const selectedName = hud ? getBlock(hud.hotbar[hud.selectedSlot]?.id ?? 0).name : 'Empty';
+  const selectedId = hud?.hotbar[hud.selectedSlot]?.id ?? 0;
+  const selectedName = selectedId ? getItemName(selectedId) : 'Empty';
 
   return (
     <main className="voxel-app">
@@ -199,7 +204,7 @@ export default function App() {
             <div className="logo"><span className="logo-cube" aria-hidden="true">◆</span> VOXEL WORLD</div>
             <p className="eyebrow">ORIGINAL SANDBOX EDITION</p>
             <h1>Build. Explore.<br /><em>Survive.</em></h1>
-            <p className="start-copy">A fresh voxel world with mining, building, crafting, creatures, and persistent local saves. No account or external service needed.</p>
+            <p className="start-copy">A fresh voxel sandbox with mining, building, crafting, survival, three dimensions, an expanded creature roster, and persistent local saves. No account or external service needed.</p>
             <label className="seed-label">WORLD SEED
               <input value={seed} onChange={(event) => setSeed(event.target.value)} maxLength={32} placeholder="1337 or text" />
             </label>
@@ -225,6 +230,8 @@ export default function App() {
               <div><span>Inventory</span><kbd>E</kbd></div>
               <div><span>Commands</span><kbd>/ OR T</kbd></div>
               <div><span>Creative flight</span><kbd>F</kbd></div>
+              <div><span>Change perspective</span><kbd>F5</kbd></div>
+              <div><span>Portals & summons</span><kbd>/PORTAL · /SUMMON</kbd></div>
             </div>
           </aside>
         </section>
@@ -254,6 +261,11 @@ export default function App() {
                 </div>
               </header>
               <div className="coordinates">XYZ&nbsp; {hud.position.x.toFixed(1)} / {hud.position.y.toFixed(1)} / {hud.position.z.toFixed(1)}</div>
+              <div className="dimension-status" data-testid="dimension-status">
+                <strong>{dimensionName(hud.dimension)}</strong>
+                <span>{hud.biome.replaceAll('_', ' ')} · {hud.quality} graphics · {hud.perspective} view</span>
+                {hud.mode === 'survival' ? <span>Lv {hud.level} · {hud.experience} XP · Armor {hud.armor}</span> : null}
+              </div>
               <div className="crosshair" aria-hidden="true"><i /><i /></div>
               {hud.mobTarget ? (
                 <div className="mob-target" role="status">
@@ -276,12 +288,13 @@ export default function App() {
                     key={index}
                     className={`hotbar-slot ${index === hud.selectedSlot ? 'selected' : ''} ${item.id === 0 ? 'empty' : ''}`}
                     onClick={() => gameRef.current?.selectSlot(index)}
-                    title={getBlock(item.id).name}
-                    aria-label={`Hotbar slot ${index + 1}: ${getBlock(item.id).name}`}
+                    title={item.id ? getItemName(item.id) : 'Empty'}
+                    aria-label={`Hotbar slot ${index + 1}: ${item.id ? getItemName(item.id) : 'Empty'}`}
                   >
                     <span className="slot-number">{index + 1}</span>
                     {item.id ? <BlockIcon id={item.id} /> : null}
                     {hud.mode === 'survival' && item.id ? <b>{item.count}</b> : null}
+                    {item.durability !== undefined ? <small className="durability-label">{item.durability}</small> : null}
                   </button>
                 ))}
               </div>
@@ -306,21 +319,60 @@ export default function App() {
                   <div className="inventory-grid">
                     {Array.from({ length: 36 }, (_, index) => {
                       const item = hud.inventory[index];
-                      const filled = Boolean(item?.id);
-                      return <button key={index} className={`inventory-slot ${filled ? 'filled' : 'empty'}`} onClick={() => filled && item && chooseBlock(item.id)} aria-label={filled && item ? `${getBlock(item.id).name}, ${item.count}` : `Inventory slot ${index + 1}, empty`}>
-                        {filled && item ? <><BlockIcon id={item.id} /><span>{getBlock(item.id).name}</span><b>{item.count}</b></> : <span className="slot-index">{index + 1}</span>}
-                      </button>;
+                      const filled = Boolean(item?.id && item.count > 0);
+                      const definition = filled && item ? getItem(item.id) : undefined;
+                      return <div key={index} className={`inventory-slot ${filled ? 'filled' : 'empty'}`}>
+                        <button className="inventory-select" disabled={!filled} onClick={() => filled && item && chooseBlock(item.id)} aria-label={filled && item ? `${getItemName(item.id)}, ${item.count}` : `Inventory slot ${index + 1}, empty`}>
+                          {filled && item ? <><BlockIcon id={item.id} /><span>{getItemName(item.id)}</span><b>{item.count}</b></> : <span className="slot-index">{index + 1}</span>}
+                        </button>
+                        {definition?.kind === 'armor' ? <button className="equip-button" onClick={() => { gameRef.current?.equipItem(item.id); setHud(gameRef.current?.getHud() ?? null); }}>Equip</button> : null}
+                        {item?.durability !== undefined ? <small className="inventory-durability">{item.durability} uses</small> : null}
+                      </div>;
                     })}
                   </div>
                 )}
                 <div className="section-heading"><h3>Crafting</h3><span>{hud.mode === 'survival' ? 'Gather ingredients to craft' : 'Creative mode has unlimited ingredients'}</span></div>
                 <div className="recipe-list">
-                  {RECIPES.map((recipe) => <div className="recipe-row" key={recipe.id} data-recipe={recipe.id}>
+                  {ALL_RECIPES.map((recipe) => <div className="recipe-row" key={recipe.id} data-recipe={recipe.id}>
                     <div className="recipe-inputs" aria-hidden="true">{recipe.inputs.map((input) => <BlockIcon key={input.id} id={input.id} />)}</div>
-                    <div className="recipe-copy"><strong>{recipe.name}</strong><small>{recipe.inputs.map((input) => `${getBlock(input.id).name} ×${input.count}`).join(' + ')}{recipe.station ? ` · ${recipe.station.replace('_', ' ')}` : ''}</small></div>
+                    <div className="recipe-copy"><strong>{recipe.name}</strong><small>{recipe.inputs.map((input) => `${getItemName(input.id)} ×${input.count}`).join(' + ')}{recipe.station ? ` · ${recipe.station.replace('_', ' ')}` : ''}</small></div>
                     <button onClick={() => craft(recipe.id)}>Craft</button>
                   </div>)}
                 </div>
+              </section>
+            </div>
+          ) : null}
+
+          {(panel === 'chest' || panel === 'furnace') && hud?.container ? (
+            <div className="panel-backdrop" onClick={() => { gameRef.current?.closeContainer(); changePanel(null); }}>
+              <section className="game-panel container-panel" onClick={(event) => event.stopPropagation()}>
+                <div className="panel-heading"><div><p className="eyebrow">STORAGE</p><h2>{panel === 'chest' ? 'Chest' : 'Furnace'}</h2></div><button className="close-button" onClick={() => { gameRef.current?.closeContainer(); changePanel(null); }} aria-label="Close container">×</button></div>
+                {panel === 'chest' ? <>
+                  <p className="panel-description">Store items in this chest or take them back. Its contents are saved with this dimension.</p>
+                  <div className="container-columns">
+                    <div><h3>Backpack</h3><div className="container-item-list" data-container="backpack">
+                      {hud.inventory.map((item, index) => item.id && item.count > 0 ? <button className="container-item" key={index} onClick={() => { gameRef.current?.storeInContainer(item.id); setHud(gameRef.current?.getHud() ?? null); }}><BlockIcon id={item.id} /><span>{getItemName(item.id)} ×{item.count}</span><b>Store</b></button> : null)}
+                    </div></div>
+                    <div><h3>Chest</h3><div className="container-item-list" data-container="chest">
+                      {Object.entries(hud.container.items).map(([id, count]) => <button className="container-item" key={id} onClick={() => { gameRef.current?.takeFromContainer(Number(id)); setHud(gameRef.current?.getHud() ?? null); }}><BlockIcon id={Number(id)} /><span>{getItemName(Number(id))} ×{count}</span><b>Take</b></button>)}
+                      {Object.keys(hud.container.items).length === 0 ? <p className="empty-container">Empty chest</p> : null}
+                    </div></div>
+                  </div>
+                </> : <>
+                  <p className="panel-description">Load one smeltable item and one fuel item. The furnace finishes on its own; collect the output when it is ready.</p>
+                  <div className="furnace-status" data-container="furnace-status">
+                    <span>Input: <strong>{hud.container.input ? getItemName(hud.container.input) : 'Empty'}</strong></span>
+                    <span>Fuel: <strong>{hud.container.fuel ? getItemName(hud.container.fuel) : 'Empty'}</strong></span>
+                    <span>Output: <strong>{hud.container.output ? getItemName(hud.container.output) : 'Empty'}</strong></span>
+                    <div className="furnace-progress"><i style={{ width: `${Math.min(100, hud.container.progress * 25)}%` }} /></div>
+                    <small>{hud.container.progress.toFixed(1)}s smelting progress</small>
+                  </div>
+                  <button className="secondary-button collect-button" disabled={!hud.container.output} onClick={() => { gameRef.current?.collectFurnaceOutput(); setHud(gameRef.current?.getHud() ?? null); }}>Collect output</button>
+                  <h3>Load from backpack</h3>
+                  <div className="container-item-list furnace-load-list" data-container="load">
+                    {hud.inventory.map((item, index) => item.id && item.count > 0 ? <div className="container-item" key={index}><BlockIcon id={item.id} /><span>{getItemName(item.id)} ×{item.count}</span><button onClick={() => { gameRef.current?.loadFurnaceInput(item.id); setHud(gameRef.current?.getHud() ?? null); }}>Input</button><button onClick={() => { gameRef.current?.loadFurnaceFuel(item.id); setHud(gameRef.current?.getHud() ?? null); }}>Fuel</button></div> : null)}
+                  </div>
+                </>}
               </section>
             </div>
           ) : null}
@@ -331,7 +383,8 @@ export default function App() {
                 <div className="panel-heading"><div><p className="eyebrow">OPTIONS</p><h2>Settings</h2></div><button className="close-button" onClick={() => changePanel(null)} aria-label="Close settings">×</button></div>
                 <div className="setting-group"><label>Game mode</label><div className="segmented"><button className={hud.mode === 'creative' ? 'active' : ''} onClick={() => updateMode('creative')}>Creative</button><button className={hud.mode === 'survival' ? 'active' : ''} onClick={() => updateMode('survival')}>Survival</button></div></div>
                 <div className="setting-group"><label>Render distance <strong>{renderDistance}</strong></label><input type="range" min="1" max="4" value={renderDistance} onChange={(event) => { const value = Number(event.target.value); setRenderDistance(value); gameRef.current?.setRenderDistance(value); }} /><small>Higher values show more terrain and use more GPU resources.</small></div>
-                <div className="setting-group"><label>Graphics</label><div className="graphics-note"><span>☀</span> Baked sunlight · AO · performance mode</div><small>Cheaper lighting and internal resolution keep play smooth.</small></div>
+                <div className="setting-group"><label>Graphics quality</label><div className="segmented graphics-quality">{(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((quality) => <button key={quality} className={hud.quality === quality ? 'active' : ''} onClick={() => { gameRef.current?.setGraphicsQuality(quality); setRenderDistance(quality === 'low' ? 1 : quality === 'medium' ? 2 : quality === 'high' ? 3 : 4); setHud(gameRef.current?.getHud() ?? null); }}>{quality}</button>)}</div><small>Low saves GPU work; Ultra raises resolution, distance, and shadow quality.</small></div>
+                <div className="setting-group"><label>Perspective</label><button className="secondary-button" onClick={() => { gameRef.current?.cyclePerspective(); setHud(gameRef.current?.getHud() ?? null); }}>Cycle view · {hud.perspective} (F5)</button></div>
                 <div className="settings-actions"><button className="secondary-button" onClick={saveWorld}>Save world</button><button className="text-button" onClick={returnToTitle}>Return to title</button></div>
               </section>
             </div>
